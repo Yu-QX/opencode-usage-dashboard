@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Editors / OS
+.DS_Store
+*.swp
+.vscode/
+.idea/
+
+# Generated standalone output
+/tmp/
