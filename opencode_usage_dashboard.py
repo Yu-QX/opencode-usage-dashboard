@@ -109,6 +109,7 @@ def parse_db(db_path: str) -> dict:
                             json_extract(sm.data,'$.time.created'))      AS ts,
                    json_extract(sm.data,'$.agent')                       AS agent,
                    json_extract(sm.data,'$.model.id')                    AS model,
+                   json_extract(sm.data,'$.model.providerID')            AS provider,
                    json_extract(sm.data,'$.tokens.input')                AS i,
                    json_extract(sm.data,'$.tokens.output')               AS o,
                    json_extract(sm.data,'$.tokens.reasoning')            AS r,
@@ -123,7 +124,9 @@ def parse_db(db_path: str) -> dict:
                 continue
             events.append(
                 {"id": r["id"], "ts": r["ts"], "agent": r["agent"] or "unknown",
-                 "model": r["model"] or "unknown", "i": r["i"] or 0,
+                 "model": r["model"] or "unknown",
+                 "provider": r["provider"] or "unknown",
+                 "i": r["i"] or 0,
                  "o": r["o"] or 0, "r": r["r"] or 0, "cr": r["cr"] or 0,
                  "cw": r["cw"] or 0}
             )
@@ -138,12 +141,15 @@ def parse_db(db_path: str) -> dict:
             if not r["time_created"]:
                 continue
             try:
-                mid = json.loads(r["model"] or "{}").get("id", "unknown")
+                mj = json.loads(r["model"] or "{}")
+                mid = mj.get("id", "unknown")
+                mp = mj.get("providerID", "unknown")
             except Exception:
-                mid = "unknown"
+                mid, mp = "unknown", "unknown"
             events.append(
                 {"id": r["id"], "ts": r["time_created"],
                  "agent": r["agent"] or "unknown", "model": mid,
+                 "provider": mp,
                  "i": r["tokens_input"] or 0, "o": r["tokens_output"] or 0,
                  "r": r["tokens_reasoning"] or 0,
                  "cr": r["tokens_cache_read"] or 0,
@@ -585,21 +591,26 @@ function renderDetails(){
     sub=`${fmt(tot)} tokens consumed across the window`;
   }
 
-  // aggregate per session (activity in range only)
+  // aggregate per (session × agent × model) — a single session can run several
+  // models (you can switch mid-conversation), so group by the per-message model
+  // that actually ran each turn, not the stale session-level model.
   const per=new Map();
   events.forEach(e=>{
-    if(!per.has(e.id)) per.set(e.id,{id:e.id,i:0,o:0,r:0,cr:0,cw:0});
-    const x=per.get(e.id);
+    const mk=(e.provider||"unknown")+"/"+(e.model||"unknown");
+    const k=e.id+"|"+(e.agent||"unknown")+"|"+mk;
+    if(!per.has(k)) per.set(k,{id:e.id, agent:e.agent||"unknown",
+                               prov:e.provider||"unknown", model:e.model||"unknown",
+                               i:0,o:0,r:0,cr:0,cw:0});
+    const x=per.get(k);
     x.i+=e.i;x.o+=e.o;x.r+=e.r;x.cr+=e.cr;x.cw+=e.cw;
   });
   const rows=[...per.values()].map(x=>{
     const m=META[x.id]||{};
-    const agent=m.agent||"unknown", prov=m.provider||"unknown", model=m.model||"unknown";
-    return { ...x, title:m.title||"(untitled)", agent, prov, model,
+    return { ...x, title:m.title||"(untitled)",
              grand:x.i+x.o+x.r+x.cr+x.cw };
   }).sort((a,b)=>b.grand-a.grand);
 
-  // donuts from in-range activity
+  // donuts from in-range activity (per-message model/provider)
   const byAgent=new Map(), byModel=new Map();
   rows.forEach(r=>{
     let a=byAgent.get(r.agent)||{value:0,count:0}; a.value+=r.grand;a.count++; byAgent.set(r.agent,a);
@@ -626,9 +637,9 @@ function renderDetails(){
         <div class="donut-wrap"><div id="d-model"></div><div class="donut-legend" id="d-model-legend"></div></div>
       </div>
     </div>
-    <div class="card" style="margin-top:14px"><h3>Sessions active in range (${rows.length}) \u00b7 tokens consumed in this range</h3>
+    <div class="card" style="margin-top:14px"><h3>Sessions active in range (${rows.length}) \u00b7 tokens consumed in this range <span style="color:var(--muted);font-weight:400;font-size:11px">(a session that used several models appears once per model)</span></h3>
       <div class="scroll"><table><thead><tr>
-        <th>Session</th><th>Agent</th><th>Model</th>
+        <th>Session</th><th>Agent</th><th>Model (per turn)</th>
         <th class="num">Input</th><th class="num">Output</th>
         <th class="num">Reasoning</th><th class="num">Cache R/W</th>
         <th class="num">Consumed</th>
